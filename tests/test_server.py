@@ -44,11 +44,14 @@ def server_module(monkeypatch: pytest.MonkeyPatch):
     return module
 
 
-def make_handler(module: Any, language: str = "yue"):
+def make_handler(
+    module: Any, language: str = "yue", language_mode: str = "force"
+):
     """Create a handler without a network reader/writer."""
     handler = object.__new__(module.SenseVoiceEventHandler)
     handler._processor = None
     handler._default_language = language
+    handler._language_mode = language_mode
     handler._language = language
     handler._audio_buffer = bytearray()
     handler._got_audio = False
@@ -80,12 +83,24 @@ async def test_describe_returns_installed_sensevoice_metadata(server_module):
     assert program.requires_external_vad is True
     assert model.name == "SenseVoiceSmall"
     assert model.installed is True
-    assert {"yue", "zh", "en"}.issubset(model.languages)
+    # Keep the provider selectable in a Home Assistant zh pipeline while force
+    # mode still decodes with the configured yue language token.
+    assert model.languages == ["yue", "zh"]
 
 
 @pytest.mark.asyncio
-async def test_transcribe_request_applies_only_supported_language(server_module):
+async def test_force_mode_ignores_ha_pipeline_language(server_module):
     handler = make_handler(server_module, language="yue")
+
+    await handler.handle_event(
+        Transcribe(name="SenseVoiceSmall", language="zh").event()
+    )
+    assert handler._language == "yue"
+
+
+@pytest.mark.asyncio
+async def test_request_mode_applies_only_supported_language(server_module):
+    handler = make_handler(server_module, language="yue", language_mode="request")
 
     await handler.handle_event(
         Transcribe(name="SenseVoiceSmall", language="zh").event()
@@ -100,6 +115,21 @@ async def test_transcribe_request_applies_only_supported_language(server_module)
     assert handler._language == "yue"
 
 
+@pytest.mark.asyncio
+async def test_request_mode_describe_advertises_request_languages(server_module):
+    handler = make_handler(server_module, language="yue", language_mode="request")
+    written = []
+
+    async def capture(event):
+        written.append(event)
+
+    handler.write_event = capture
+    await handler._handle_describe()
+
+    model = Info.from_event(written[0]).asr[0].models[0]
+    assert model.languages == ["auto", "en", "ja", "ko", "yue", "zh"]
+
+
 class FakeProcessor:
     def __init__(self, handler):
         self.handler = handler
@@ -108,6 +138,36 @@ class FakeProcessor:
     def finalize_utterance(self):
         self.finalized = True
         self.handler._record_transcript("屋企", is_final=True)
+
+
+class WholeUtteranceProcessor:
+    """Fake the pinned engine internals used for pre-segmented audio."""
+
+    class State:
+        def __init__(self):
+            self.start_frame_idx = None
+            self.last_ctc_token_ids = []
+
+        def start_speech(self, frame_idx):
+            self.start_frame_idx = frame_idx
+
+    def __init__(self, handler, result="開燈"):
+        self.handler = handler
+        self.result = result
+        self.asr_state = self.State()
+        self.extracted = []
+        self.forced = False
+
+    def _extract_features(self, audio):
+        self.extracted.append(audio)
+
+    def _run_asr_inference_if_needed(self, force_run=False):
+        self.forced = force_run
+        return [1, 2, 3]
+
+    def finalize_utterance(self):
+        if self.result:
+            self.handler._record_transcript(self.result, is_final=True)
 
 
 @pytest.mark.asyncio
@@ -129,10 +189,55 @@ async def test_final_transcript_accumulates_final_parts(server_module):
     handler.write_event = capture
     await handler._finish_utterance()
 
-    assert processor.finalized is True
+    assert processor.finalized is False
     assert len(written) == 1
     transcript = Transcript.from_event(written[0])
-    assert transcript.text == "今日天氣好好屋企"
+    assert transcript.text == "今日天氣好好，我想出去"
+    assert transcript.language == "yue"
+
+
+@pytest.mark.asyncio
+async def test_short_presegmented_audio_runs_whole_utterance_asr(server_module):
+    handler = make_handler(server_module)
+    handler._audio_buffer.extend((1000).to_bytes(2, "little", signed=True) * 3200)
+    handler._got_audio = True
+    processor = WholeUtteranceProcessor(handler)
+    written = []
+
+    async def fake_get_processor():
+        return processor
+
+    async def capture(event):
+        written.append(event)
+
+    handler._get_processor = fake_get_processor
+    handler.write_event = capture
+    await handler._finish_utterance()
+
+    assert processor.asr_state.start_frame_idx == 0
+    assert len(processor.extracted) == 1
+    assert processor.forced is True
+    transcript = Transcript.from_event(written[0])
+    assert transcript.text == "開燈"
+
+
+@pytest.mark.asyncio
+async def test_empty_audio_returns_empty_transcript_without_loading_engine(server_module):
+    handler = make_handler(server_module)
+    written = []
+
+    async def fail_get_processor():
+        pytest.fail("empty audio must not load the engine")
+
+    async def capture(event):
+        written.append(event)
+
+    handler._get_processor = fail_get_processor
+    handler.write_event = capture
+    await handler._finish_utterance()
+
+    transcript = Transcript.from_event(written[0])
+    assert transcript.text == ""
     assert transcript.language == "yue"
 
 
@@ -180,3 +285,39 @@ def test_callback_records_final_and_partial_results(server_module):
     handler._on_asr_event(EventType.FINAL_RESULT, " 完成 ")
     assert handler._latest_partial == ""
     assert handler._final_parts == ["完成"]
+
+
+def test_error_callback_never_becomes_transcript(server_module):
+    class EventType(Enum):
+        ERROR = 1
+
+    handler = make_handler(server_module)
+    handler._on_asr_event(EventType.ERROR, "window shape cannot be larger")
+
+    assert handler._latest_partial == ""
+    assert handler._final_parts == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("duration_ms", [1, 10, 40, 100, 199])
+async def test_tiny_nonempty_audio_returns_empty_without_loading_engine(
+    server_module, duration_ms
+):
+    handler = make_handler(server_module)
+    handler._audio_buffer.extend(b"\0\0" * (16 * duration_ms))
+    handler._got_audio = True
+    written = []
+
+    async def fail_get_processor():
+        pytest.fail("tiny audio must not load the engine")
+
+    async def capture(event):
+        written.append(event)
+
+    handler._get_processor = fail_get_processor
+    handler.write_event = capture
+    await handler._finish_utterance()
+
+    transcript = Transcript.from_event(written[0])
+    assert transcript.text == ""
+    assert transcript.language == "yue"

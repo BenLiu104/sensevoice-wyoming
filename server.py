@@ -36,6 +36,11 @@ from sense_voice_streaming_asr.sense_voice_streaming_asr import (
 
 _LOGGER = logging.getLogger(__name__)
 
+SUPPORTED_LANGUAGES = ("auto", "en", "ja", "ko", "yue", "zh")
+LANGUAGE_MODES = {"force", "request"}
+MIN_AUDIO_MS = 200
+MIN_AUDIO_BYTES = 16000 * 2 * MIN_AUDIO_MS // 1000
+
 # OpenCC: simplified -> traditional Chinese conversion (optional)
 _opencc = None
 
@@ -92,6 +97,16 @@ class SenseVoiceEventHandler(AsyncEventHandler):
         self._default_language = (
             os.environ.get("SENSEVOICE_LANG", "yue").strip() or "yue"
         )
+        self._language_mode = (
+            os.environ.get("SENSEVOICE_LANGUAGE_MODE", "force").strip().lower()
+            or "force"
+        )
+        if self._language_mode not in LANGUAGE_MODES:
+            _LOGGER.warning(
+                "Unknown SENSEVOICE_LANGUAGE_MODE=%s; using force",
+                self._language_mode,
+            )
+            self._language_mode = "force"
         self._language = self._default_language
         self._audio_buffer = bytearray()
         self._got_audio = False
@@ -109,14 +124,19 @@ class SenseVoiceEventHandler(AsyncEventHandler):
         if Transcribe.is_type(event.type):
             request = Transcribe.from_event(event)
             requested_language = (request.language or "").strip()
-            if requested_language in {"yue", "zh", "en", "ja", "ko", "auto"}:
+            if (
+                self._language_mode == "request"
+                and requested_language in SUPPORTED_LANGUAGES
+            ):
                 self._language = requested_language
             else:
                 self._language = self._default_language
             _LOGGER.info(
-                "transcribe request: model=%s language=%s",
+                "transcribe request: model=%s requested_language=%s effective_language=%s mode=%s",
                 request.name,
+                requested_language or None,
                 self._language,
+                self._language_mode,
             )
             return True
 
@@ -147,8 +167,6 @@ class SenseVoiceEventHandler(AsyncEventHandler):
             if chunk.audio:
                 self._audio_buffer.extend(chunk.audio)
                 self._got_audio = True
-                # Stream audio into the incremental ASR processor as it arrives.
-                await self._feed_audio(bytes(chunk.audio))
             return True
 
         if AudioStop.is_type(event.type):
@@ -159,6 +177,11 @@ class SenseVoiceEventHandler(AsyncEventHandler):
         return True
 
     async def _handle_describe(self):
+        advertised_languages = (
+            list(SUPPORTED_LANGUAGES)
+            if self._language_mode == "request"
+            else sorted({self._default_language, "zh"})
+        )
         attribution = Attribution(
             name="FunAudioLLM SenseVoice + nikoseven streaming wrapper",
             url="https://github.com/nikoseven/sense-voice-streaming-asr",
@@ -179,11 +202,13 @@ class SenseVoiceEventHandler(AsyncEventHandler):
                                 installed=True,
                                 description="SenseVoiceSmall streaming ONNX",
                                 version="1.0.0",
-                                languages=sorted(set([self._language, "yue", "zh", "en"])),
+                                languages=advertised_languages,
                             ),
                         ],
                         supports_transcript_streaming=False,
                         requires_external_vad=True,
+                        prefers_auto_gain_enabled=False,
+                        prefers_noise_reduction_enabled=False,
                     ),
                 ],
             ).event()
@@ -191,32 +216,38 @@ class SenseVoiceEventHandler(AsyncEventHandler):
 
     async def _get_processor(self):
         if self._processor is None:
-            asr_model, vad_model = await get_models()
-
-            def _build():
-                proc = SenseVoiceStreamingASR(
-                    asr_model=asr_model,
-                    vad_model=vad_model,
-                    config=StreamingASRConfig(
-                        lang=self._language,
-                        asr_result_update_interval_ms=250,
-                        vad_end_persistence_ms=300,
-                    ),
-                )
-                return proc
-
-            self._processor = await asyncio.to_thread(_build)
-            # Events from the streaming engine are emitted from the worker thread;
-            # forward them to the Wyoming socket via the event loop.
-            self._processor.set_on_event_callback(self._on_asr_event)
+            self._processor = await self._new_processor()
         return self._processor
+
+    async def _new_processor(self):
+        asr_model, vad_model = await get_models()
+
+        def _build():
+            return SenseVoiceStreamingASR(
+                asr_model=asr_model,
+                vad_model=vad_model,
+                config=StreamingASRConfig(
+                    lang=self._language,
+                    asr_result_update_interval_ms=250,
+                    vad_end_persistence_ms=300,
+                ),
+            )
+
+        processor = await asyncio.to_thread(_build)
+        # Events from the engine are emitted from a worker thread; forward them
+        # to the Wyoming socket's event loop.
+        processor.set_on_event_callback(self._on_asr_event)
+        return processor
 
     def _on_asr_event(self, event_type, message: str):
         """Called from the ASR worker thread — retain the utterance text."""
+        event_name = str(event_type)
+        if event_name.endswith("ERROR"):
+            _LOGGER.error("SenseVoice inference error: %s", message)
+            return
         text = normalize_transcript(message)
         if not text:
             return
-        event_name = str(event_type)
         is_final = event_name.endswith("FINAL_RESULT")
         if self._loop is not None:
             self._loop.call_soon_threadsafe(
@@ -232,33 +263,50 @@ class SenseVoiceEventHandler(AsyncEventHandler):
         else:
             self._latest_partial = text
 
-    async def _feed_audio(self, raw_pcm: bytes):
-        try:
-            proc = await self._get_processor()
-            pcm = np.frombuffer(raw_pcm, dtype=np.int16)
-            if pcm.size == 0:
-                return
-            audio = (pcm.astype(np.float32) / 32768.0).astype(np.float32)
-            await asyncio.to_thread(proc.accept_audio, audio)
-        except Exception:
-            _LOGGER.exception("Error feeding audio")
+    @staticmethod
+    def _run_whole_utterance(proc, audio: np.ndarray) -> None:
+        """Run the pinned streaming engine as ASR on HA's pre-segmented utterance.
+
+        The upstream public API always applies its own start VAD. Home Assistant
+        has already delimited this buffer with external VAD before AudioStop, so
+        use the pinned engine's ASR path directly to avoid dropping short speech.
+        """
+        proc._extract_features(audio)
+        proc.asr_state.start_speech(0)
+        token_ids = proc._run_asr_inference_if_needed(force_run=True)
+        if token_ids is not None:
+            proc.asr_state.last_ctc_token_ids = token_ids
+        proc.finalize_utterance()
+
+    async def _write_final_transcript(self) -> None:
+        # Worker-thread callbacks are marshalled to this loop.
+        await asyncio.sleep(0.05)
+        text = "".join(self._final_parts)
+        if self._latest_partial and not text.endswith(self._latest_partial):
+            text += self._latest_partial
+        text = normalize_transcript(text)
+        _LOGGER.info("final transcript: %s", text)
+        await self.write_event(Transcript(text=text, language=self._language).event())
 
     async def _finish_utterance(self):
+        if not self._got_audio or len(self._audio_buffer) < MIN_AUDIO_BYTES:
+            # Wyoming still requires a transcript response. An empty transcript
+            # truthfully reports that no text was recognized without loading ASR.
+            # Tiny non-empty buffers cannot form valid model feature windows.
+            await self._write_final_transcript()
+            return
+
         try:
             proc = await self._get_processor()
-            await asyncio.to_thread(proc.finalize_utterance)
-            # Worker-thread callbacks are marshalled to this loop.
-            await asyncio.sleep(0.05)
-            text = "".join(self._final_parts)
-            if self._latest_partial and not text.endswith(self._latest_partial):
-                text += self._latest_partial
-            text = normalize_transcript(text)
-            _LOGGER.info("final transcript: %s", text)
-            await self.write_event(
-                Transcript(text=text, language=self._language).event()
-            )
+            pcm = np.frombuffer(self._audio_buffer, dtype=np.int16)
+            audio = (pcm.astype(np.float32) / 32768.0).astype(np.float32)
+            await asyncio.to_thread(self._run_whole_utterance, proc, audio)
+            await self._write_final_transcript()
         except Exception:
             _LOGGER.exception("Error finalizing utterance")
+            # Do not leave Home Assistant waiting indefinitely after an engine
+            # error, and never fabricate command text.
+            await self._write_final_transcript()
 
 
 async def main():

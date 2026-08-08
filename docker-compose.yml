@@ -6,6 +6,7 @@ services:
       - "10300:10300"
     environment:
       SENSEVOICE_LANG: yue
+      SENSEVOICE_LANGUAGE_MODE: force
     healthcheck:
       test:
         - CMD

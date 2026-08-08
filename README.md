@@ -58,6 +58,11 @@ docker compose logs -f sensevoice-wyoming
    - **Port**：`10300`
 6. 完成後，把新增的 SenseVoice STT provider 指派給 Assist pipeline。
 
+粵語使用者可以讓 Assist pipeline 繼續使用 `zh`（方便 conversation agent／intent
+處理中文），同時讓容器保持預設 `SENSEVOICE_LANG=yue` 與
+`SENSEVOICE_LANGUAGE_MODE=force`。服務會在 metadata 宣告 `yue` 與 `zh`
+供 pipeline 選擇，但實際 SenseVoice 解碼固定使用粵語 token。
+
 | 部署拓撲 | Home Assistant 內應填的 Host |
 |---|---|
 | Home Assistant 與 bridge 是分開的 Docker 容器，而且沒有加入同一個 user-defined network | `host.docker.internal`（Docker Desktop / MacBook） |
@@ -68,9 +73,17 @@ docker compose logs -f sensevoice-wyoming
 
 ## 語言設定
 
-以 `SENSEVOICE_LANG` 選擇辨識語言：
+以 `SENSEVOICE_LANG` 選擇辨識語言，並以 `SENSEVOICE_LANGUAGE_MODE`
+決定 Wyoming request 能否覆寫它：
 
-| 值 | 用途 |
+- `force`（預設）：固定使用 `SENSEVOICE_LANG`。粵語模式會同時在 Wyoming
+  metadata 宣告 `yue` 與 `zh`，讓現有 Home Assistant `zh` pipeline 仍可選用；
+  實際 SenseVoice 解碼 token 維持 `yue`，不會被 pipeline 靜默切成普通話。
+- `request`：接受 Wyoming `Transcribe.language`（支援
+  `auto/en/ja/ko/yue/zh`）；request 未提供或不支援時回到
+  `SENSEVOICE_LANG`。
+
+| `SENSEVOICE_LANG` 值 | 用途 |
 |---|---|
 | `yue` | 粵語／廣東話（預設） |
 | `zh` | 普通話／中文 |
@@ -81,7 +94,9 @@ Docker 範例：
 
 ```bash
 docker run -d --name sensevoice-wyoming --restart unless-stopped \
-  -p 10300:10300 -e SENSEVOICE_LANG=zh \
+  -p 10300:10300 \
+  -e SENSEVOICE_LANG=zh \
+  -e SENSEVOICE_LANGUAGE_MODE=force \
   ghcr.io/benliu104/sensevoice-wyoming:latest
 ```
 
@@ -90,6 +105,13 @@ docker run -d --name sensevoice-wyoming --restart unless-stopped \
 ```bash
 python server.py --host 0.0.0.0 --port 10300 --lang yue --preload
 ```
+
+## Home Assistant 外部 VAD 與短句
+
+本服務宣告 `requires_external_vad=true`，由 Home Assistant 判斷語音開始／結束並在
+`AudioStop` 前送完整的 16 kHz PCM utterance。服務會把該段音訊一次過交給 pin 定版本
+的 SenseVoice ONNX ASR path，避免已被 HA 截短的「開燈」等短句再被第二層 start VAD
+吞掉。這個設計不會憑空補字；沒有音訊或模型沒有辨識結果時仍會回傳空 transcript。
 
 ## 本機建置 fallback
 

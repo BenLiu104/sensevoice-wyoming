@@ -14,7 +14,8 @@ WORKDIR /home/app/sensevoice-wyoming
 ENV HOME=/home/app \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
-    SENSEVOICE_LANG=yue
+    SENSEVOICE_LANG=yue \
+    SENSEVOICE_LANGUAGE_MODE=force
 
 COPY requirements.txt ./
 RUN pip install --no-cache-dir --disable-pip-version-check -r requirements.txt

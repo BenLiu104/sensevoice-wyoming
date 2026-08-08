@@ -1,7 +1,7 @@
 """Wyoming protocol test client for the SenseVoice STT server.
 
 Usage:
-  python wyoming_test.py <host> <port> [wav_file]
+  python wyoming_test.py <host> <port> [wav_file] [language]
   (with wav_file: sends the WAV audio as a transcribe request)
 
 Without wav_file: just does the describe/info handshake.
@@ -19,7 +19,7 @@ from wyoming.info import Describe, Info
 from wyoming.asr import Transcribe
 
 
-async def main(host: str, port: int, wav_path: str | None):
+async def main(host: str, port: int, wav_path: str | None, language: str):
     client = AsyncTcpClient(host, port)
     await client.connect()
     # Describe handshake
@@ -54,7 +54,7 @@ async def main(host: str, port: int, wav_path: str | None):
     from wyoming.audio import AudioStart, AudioChunk, AudioStop
 
     await client.write_event(
-        Transcribe(name="SenseVoiceSmall", language="yue").event()
+        Transcribe(name="SenseVoiceSmall", language=language).event()
     )
     await client.write_event(
         AudioStart(rate=16000, width=2, channels=1).event()
@@ -85,4 +85,5 @@ if __name__ == "__main__":
     host = sys.argv[1] if len(sys.argv) > 1 else "127.0.0.1"
     port = int(sys.argv[2]) if len(sys.argv) > 2 else 10300
     wav = sys.argv[3] if len(sys.argv) > 3 else None
-    asyncio.run(main(host, port, wav))
+    language = sys.argv[4] if len(sys.argv) > 4 else "yue"
+    asyncio.run(main(host, port, wav, language))
