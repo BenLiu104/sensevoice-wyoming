@@ -17,7 +17,6 @@ Language is selected via SENSEVOICE_LANG env (default: yue).
 
 import argparse
 import asyncio
-import base64
 import logging
 import os
 import time
@@ -90,7 +89,10 @@ class SenseVoiceEventHandler(AsyncEventHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._processor = None
-        self._language = os.environ.get("SENSEVOICE_LANG", "yue").strip() or "yue"
+        self._default_language = (
+            os.environ.get("SENSEVOICE_LANG", "yue").strip() or "yue"
+        )
+        self._language = self._default_language
         self._audio_buffer = bytearray()
         self._got_audio = False
         self._loop = None
@@ -109,6 +111,8 @@ class SenseVoiceEventHandler(AsyncEventHandler):
             requested_language = (request.language or "").strip()
             if requested_language in {"yue", "zh", "en", "ja", "ko", "auto"}:
                 self._language = requested_language
+            else:
+                self._language = self._default_language
             _LOGGER.info(
                 "transcribe request: model=%s language=%s",
                 request.name,

@@ -9,7 +9,7 @@ from enum import Enum
 from typing import Any
 
 import pytest
-from wyoming.asr import Transcript
+from wyoming.asr import Transcribe, Transcript
 from wyoming.info import Info
 
 
@@ -48,6 +48,7 @@ def make_handler(module: Any, language: str = "yue"):
     """Create a handler without a network reader/writer."""
     handler = object.__new__(module.SenseVoiceEventHandler)
     handler._processor = None
+    handler._default_language = language
     handler._language = language
     handler._audio_buffer = bytearray()
     handler._got_audio = False
@@ -82,6 +83,23 @@ async def test_describe_returns_installed_sensevoice_metadata(server_module):
     assert {"yue", "zh", "en"}.issubset(model.languages)
 
 
+@pytest.mark.asyncio
+async def test_transcribe_request_applies_only_supported_language(server_module):
+    handler = make_handler(server_module, language="yue")
+
+    await handler.handle_event(
+        Transcribe(name="SenseVoiceSmall", language="zh").event()
+    )
+    assert handler._language == "zh"
+
+    await handler.handle_event(Transcribe(language="not-supported").event())
+    assert handler._language == "yue"
+
+    handler._language = "en"
+    await handler.handle_event(Transcribe(language=None).event())
+    assert handler._language == "yue"
+
+
 class FakeProcessor:
     def __init__(self, handler):
         self.handler = handler
@@ -93,7 +111,7 @@ class FakeProcessor:
 
 
 @pytest.mark.asyncio
-async def test_final_transcript_accumulates_final_parts_and_partial(server_module):
+async def test_final_transcript_accumulates_final_parts(server_module):
     handler = make_handler(server_module)
     handler._record_transcript("今日天氣", is_final=True)
     handler._record_transcript("好好", is_final=True)
@@ -116,6 +134,30 @@ async def test_final_transcript_accumulates_final_parts_and_partial(server_modul
     transcript = Transcript.from_event(written[0])
     assert transcript.text == "今日天氣好好屋企"
     assert transcript.language == "yue"
+
+
+@pytest.mark.asyncio
+async def test_final_transcript_uses_partial_when_no_final_result(server_module):
+    handler = make_handler(server_module)
+    handler._record_transcript("未完草稿", is_final=False)
+    written = []
+
+    class NoResultProcessor:
+        def finalize_utterance(self):
+            pass
+
+    async def fake_get_processor():
+        return NoResultProcessor()
+
+    async def capture(event):
+        written.append(event)
+
+    handler._get_processor = fake_get_processor
+    handler.write_event = capture
+    await handler._finish_utterance()
+
+    transcript = Transcript.from_event(written[0])
+    assert transcript.text == "未完草稿"
 
 
 def test_callback_records_final_and_partial_results(server_module):

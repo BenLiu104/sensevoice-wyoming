@@ -27,10 +27,13 @@ RUN python fetch_models.py \
     && sha256sum --check /home/app/sensevoice-wyoming/models.sha256 \
     && chmod -R a=rX "$MODELS_DIR"
 
-COPY server.py NOTICE ./
+COPY server.py LICENSE NOTICE ./
 RUN chown -R app:app /home/app/sensevoice-wyoming
 
 USER app
 EXPOSE 10300
+
+HEALTHCHECK --interval=30s --timeout=10s --start-period=90s --retries=3 \
+    CMD python -c "import socket; s=socket.create_connection(('127.0.0.1', 10300), 5); s.close()"
 
 CMD ["python", "server.py", "--host", "0.0.0.0", "--port", "10300", "--preload"]

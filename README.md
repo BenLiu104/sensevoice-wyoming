@@ -162,7 +162,7 @@ python3 -m py_compile server.py wyoming_test.py
 
 ## 授權與第三方歸屬
 
-本 repository 目前沒有足夠資料可確認原始 bridge 程式碼的著作權人及可採用的專案層級授權，因此沒有擅自新增 `LICENSE`。
+本專案自行撰寫的 bridge、容器與文件以 Apache License 2.0 發佈，詳見 `LICENSE`。第三方程式碼與模型仍各自受其上游授權及使用條款約束。
 
 容器安裝或包含的主要第三方元件各自受其上游條款約束：
 
@@ -170,4 +170,4 @@ python3 -m py_compile server.py wyoming_test.py
 - `FunAudioLLM/SenseVoice` 與相關模型來源：請以其 repository／模型頁當時公布的授權及使用條款為準；檢查時其程式碼 repository 公布 MIT License。
 - `rhasspy/wyoming`、ONNX Runtime、ModelScope、NumPy、OpenCC 等：各自依其上游授權。
 
-重新散布映像前，發佈者應保留並履行所有第三方 notice、模型授權及 Apache-2.0 再散布義務；本段不是法律意見。
+重新散布映像前，發佈者應保留 `LICENSE`、`NOTICE`，並履行所有第三方 notice、模型授權及 Apache-2.0 再散布義務；本段不是法律意見。
