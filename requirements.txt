@@ -1,0 +1,17 @@
+# SenseVoice Wyoming STT server — runtime dependencies
+#
+# 環境：Python 3.11、Linux（MacBook Docker Desktop 行 arm64 或 amd64，CPU-only 推論）
+
+# ── Wyoming protocol ─────────────────────────────
+wyoming==1.10.0
+
+# ── ASR runtime ──────────────────────────────────
+# streaming SenseVoice wrapper：非 PyPI 套件，須由 git 安裝並鎖 commit。
+sense-voice-streaming-asr @ git+https://github.com/nikoseven/sense-voice-streaming-asr.git@fc75534f89ce880f0730954d1621757a62b30835
+modelscope==1.38.1                   # fetch_models.py 直接 import（snapshot_download 取 streaming ONNX）；pin 版本免 Docker 內 unpinned 安裝
+
+# ── 音訊處理 ──────────────────────────────────────
+numpy==1.26.4
+
+# ── 中文轉換 ──────────────────────────────────────
+opencc-python-reimplemented==0.1.7   # 提供 `from opencc import OpenCC`，簡→繁（s2t）

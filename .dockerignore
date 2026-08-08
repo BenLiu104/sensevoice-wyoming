@@ -1,0 +1,24 @@
+# Version control and local environments
+.git
+.gitignore
+.venv
+venv
+__pycache__
+*.py[cod]
+.pytest_cache
+.ruff_cache
+
+# Development-only files
+tests
+requirements-test.txt
+pyproject.toml
+wyoming_test.py
+
+# Local data, audio and editor files
+*.wav
+*.log
+.env
+.env.*
+.DS_Store
+.idea
+.vscode

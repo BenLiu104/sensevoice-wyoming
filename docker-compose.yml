@@ -1,0 +1,18 @@
+services:
+  sensevoice-wyoming:
+    image: ghcr.io/benliu104/sensevoice-wyoming:latest
+    restart: unless-stopped
+    ports:
+      - "10300:10300"
+    environment:
+      SENSEVOICE_LANG: yue
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import socket; s=socket.create_connection(('127.0.0.1', 10300), 5); s.close()"
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 90s

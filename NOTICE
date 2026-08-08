@@ -1,0 +1,22 @@
+SenseVoice Wyoming STT — Third-Party Notices
+
+This project integrates, installs, or redistributes the following major third-party components:
+
+1. sense-voice-streaming-asr
+   Source: https://github.com/nikoseven/sense-voice-streaming-asr
+   License: Apache License 2.0
+
+2. SenseVoice / SenseVoiceSmall models
+   Source: https://github.com/FunAudioLLM/SenseVoice
+   Model download source used by this image: ModelScope iic/SenseVoiceSmall-onnx
+   License/terms: consult the upstream repository and model page applicable to the downloaded revision.
+   The SenseVoice source repository published an MIT License when this image was prepared.
+
+3. Wyoming protocol Python package
+   Source: https://github.com/rhasspy/wyoming
+   License: consult the installed package/upstream repository.
+
+4. ONNX Runtime, ModelScope, NumPy, OpenCC and other Python/system packages
+   Each remains subject to its own upstream license and notices.
+
+No warranty is provided. This notice is informational and is not legal advice.
