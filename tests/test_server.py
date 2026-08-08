@@ -291,7 +291,13 @@ def test_error_callback_never_becomes_transcript(server_module):
     class EventType(Enum):
         ERROR = 1
 
+    class ImmediateLoop:
+        @staticmethod
+        def call_soon_threadsafe(callback, *args):
+            callback(*args)
+
     handler = make_handler(server_module)
+    handler._loop = ImmediateLoop()
     handler._on_asr_event(EventType.ERROR, "window shape cannot be larger")
 
     assert handler._latest_partial == ""
